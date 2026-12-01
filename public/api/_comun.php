@@ -6,6 +6,10 @@
 
 declare(strict_types=1);
 
+// Hora de Chile para todo el portal (el servidor está en otra zona horaria: las fechas salían adelantadas).
+// America/Santiago cambia sola entre horario de verano e invierno.
+date_default_timezone_set('America/Santiago');
+
 function olivo_responder(int $status, array $cuerpo): void
 {
     http_response_code($status);
@@ -52,11 +56,14 @@ function olivo_config(): array
 function olivo_db(array $c): PDO
 {
     $dsn = sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4', $c['db']['host'], (int)($c['db']['port'] ?? 3306), $c['db']['nombre']);
-    return new PDO($dsn, $c['db']['usuario'], $c['db']['clave'], [
+    $pdo = new PDO($dsn, $c['db']['usuario'], $c['db']['clave'], [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         PDO::ATTR_EMULATE_PREPARES => false,
     ]);
+    // La base de datos también guarda la fecha de cada cotización en hora de Chile
+    try { $pdo->exec("SET time_zone = '" . (new DateTime())->format('P') . "'"); } catch (Throwable $e) {}
+    return $pdo;
 }
 
 /** Quita saltos de línea y espacios extra; corta al largo máximo. */
