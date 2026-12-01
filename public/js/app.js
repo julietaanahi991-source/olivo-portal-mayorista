@@ -140,6 +140,7 @@
         notes: notes
       });
     }
+    dl('add_to_cart', { ecommerce: { items: [itemGA({ sku: product.sku, name: product.name, brand: product.brand, format: product.format, productId: product.id }, Math.max(1, quantity))] } });
 
     saveState();
     updateCartUI();
@@ -1785,6 +1786,36 @@
     return t;
   }
 
+  // ---------- Google Tag Manager (dataLayer) ----------
+  // Eventos que lee GTM-MMZ472NC. NO cambiar sus nombres ni campos sin avisar a Yerko (corta la medición).
+  //   cotizacion_enviada  → conversión principal de Google Ads y evento GA4 (con los productos en ecommerce.items)
+  //   add_to_cart         → producto agregado a la lista de cotización
+  //   click_whatsapp      → clic en un botón de WhatsApp
+  // Las vistas de página las toma GTM con el activador de cambio de historial (/proteinas, /cotizacion, /gracias…).
+  window.dataLayer = window.dataLayer || [];
+  function itemGA(i, quantity) {
+    const p = state.products.find(x => x.sku === i.sku || x.id === i.productId) || {};
+    return {
+      item_id: i.sku || p.sku,
+      item_name: i.name || p.name,
+      item_brand: i.brand || p.brand || undefined,
+      item_category: p.categoryName || i.categoryName || undefined,
+      item_category2: p.subcategoryName || undefined,
+      item_variant: i.format || p.format || undefined,
+      quantity: quantity || i.quantity || 1
+    };
+  }
+  function dl(evento, datos, alTerminar) {
+    let listo = false;
+    const fin = () => { if (!listo) { listo = true; if (alTerminar) alTerminar(); } };
+    try {
+      if (datos && datos.ecommerce) window.dataLayer.push({ ecommerce: null });   // no arrastrar datos de un evento a otro
+      window.dataLayer.push(Object.assign({ event: evento }, datos || {}, alTerminar ? { eventCallback: fin, eventTimeout: 1500 } : {}));
+    } catch (e) {}
+    // Respaldo: si GTM no cargó (bloqueador de anuncios), igual seguimos
+    if (alTerminar) setTimeout(fin, 1700);
+  }
+
   // ---------- Meta Pixel ----------
   // fbq lo define el código del Pixel en index.html; si un bloqueador lo impide, no pasa nada.
   function pixel(evento, datos, idEvento) {
@@ -1889,6 +1920,14 @@
     state.cart = [];
     saveState();
     updateCartUI();
+    // Google (GTM): conversión «cotizacion_enviada» con el detalle de productos. Se envía antes de abrir WhatsApp.
+    state.dlCotizacion = {
+      cotizacion_id: codigo,
+      comuna: payload.comuna,
+      num_productos: payload.items.length,
+      unidades: payload.items.reduce((s, i) => s + (i.quantity || 0), 0),
+      ecommerce: { transaction_id: codigo, items: payload.items.map(i => itemGA(i, i.quantity)) }
+    };
     // Conversión: «Lead» con el código de la cotización como ID (el servidor envía el mismo ID → Meta no lo cuenta doble)
     pixel('Lead', { content_name: 'Solicitud de cotización', content_category: 'Portal mayorista', num_items: payload.items.length }, codigo);
     setView('confirmation');
@@ -1902,10 +1941,15 @@
     if (!q) return;
     const url = waUrl(mensajeWhatsApp(q));
     pixel('Contact', { content_name: 'whatsapp-cotizacion' });
+    const datos = state.dlCotizacion; state.dlCotizacion = null;
     if (ES_MOVIL) {
-      // En el celular abre la app de WhatsApp (pequeña pausa para que el Pixel alcance a enviar el evento)
-      setTimeout(() => { window.location.href = url; }, 600);
+      // En el celular WhatsApp se abre en la misma pestaña: primero esperamos a que GTM registre la conversión
+      // (eventCallback, máximo 1,5 s) y recién ahí salimos de la página.
+      if (datos) dl('cotizacion_enviada', datos, () => { window.location.href = url; });
+      else setTimeout(() => { window.location.href = url; }, 600);
     } else {
+      // En computador WhatsApp Web se abre en otra pestaña: la página sigue abierta y las etiquetas alcanzan a dispararse
+      if (datos) dl('cotizacion_enviada', datos);
       const w = window.open(url, '_blank');
       if (w) { try { w.opener = null; } catch (e) {} }
     }
@@ -2103,7 +2147,7 @@
     // Clics en WhatsApp → evento «Contact» del Meta Pixel (botones con data-evento="whatsapp…")
     document.addEventListener('click', (e) => {
       const a = e.target.closest && e.target.closest('[data-evento^="whatsapp"]');
-      if (a) pixel('Contact', { content_name: a.dataset.evento });
+      if (a) { pixel('Contact', { content_name: a.dataset.evento }); dl('click_whatsapp', { ubicacion: a.dataset.evento }); }
     });
 
     // Placeholder corto en celular (el buscador es más angosto)
